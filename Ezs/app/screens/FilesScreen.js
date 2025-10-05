@@ -5,7 +5,6 @@ import {
   Text,
   FlatList,
   TextInput,
-  Alert,
   TouchableOpacity,
   StyleSheet,
   ActivityIndicator,
@@ -34,10 +33,18 @@ export default function FilesScreen({ navigation }) {
   // search
   const [searchQuery, setSearchQuery] = useState("");
 
-  // UI modals / menu
+  // action menu (3-dot)
   const [actionItem, setActionItem] = useState(null); // { type, key, name, ... }
+
+  // move modal
   const [moveModalVisible, setMoveModalVisible] = useState(false);
   const [moveTargetFile, setMoveTargetFile] = useState(null);
+
+  // confirmation modal (replaces Alert.alert for delete)
+  const [confirmVisible, setConfirmVisible] = useState(false);
+  const [confirmTitle, setConfirmTitle] = useState("");
+  const [confirmMessage, setConfirmMessage] = useState("");
+  const [confirmCallback, setConfirmCallback] = useState(() => () => {});
 
   useEffect(() => {
     (async () => {
@@ -57,9 +64,10 @@ export default function FilesScreen({ navigation }) {
   const loadFolders = async (userId) => {
     try {
       setFoldersLoading(true);
+      console.log("[Folders] loadFolders ->", userId);
       const res = await fetch(`${BASE}/folders/${encodeURIComponent(userId)}`);
       if (!res.ok) {
-        console.warn("Failed to load folders:", res.status);
+        console.warn("[Folders] failed to load:", res.status);
         setFolders([]);
         await fetchFiles(userId, currentFolderName);
         return;
@@ -68,8 +76,7 @@ export default function FilesScreen({ navigation }) {
       setFolders(Array.isArray(data) ? data : []);
       await fetchFiles(userId, currentFolderName);
     } catch (err) {
-      console.error("loadFolders error", err);
-      Alert.alert("Error", "Could not load folders");
+      console.error("[Folders] loadFolders error", err);
     } finally {
       setFoldersLoading(false);
     }
@@ -95,7 +102,6 @@ export default function FilesScreen({ navigation }) {
       setFiles(Array.isArray(data) ? data : []);
     } catch (err) {
       console.error("[Files] fetchFiles error", err);
-      Alert.alert("Error", "Could not fetch files");
     } finally {
       setLoading(false);
     }
@@ -105,12 +111,19 @@ export default function FilesScreen({ navigation }) {
 
   const createFolder = async () => {
     const name = (newFolderName || "").trim();
-    if (!name) return Alert.alert("Validation", "Enter folder name");
+    if (!name) {
+      openSystemConfirm("Validation", "Enter folder name", () => {});
+      return;
+    }
     const s = await getUserSession();
-    if (!s?.userId) return Alert.alert("Error", "Missing session");
+    if (!s?.userId) {
+      openSystemConfirm("Error", "Missing session", () => {});
+      return;
+    }
 
     try {
       setFoldersLoading(true);
+      console.log("[Folders] createFolder", name);
       const res = await fetch(`${BASE}/folders`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -119,14 +132,14 @@ export default function FilesScreen({ navigation }) {
       const data = await res.json().catch(() => null);
       if (!res.ok) {
         const msg = (data && (data.error || data.message)) || `HTTP ${res.status}`;
-        Alert.alert("Create folder failed", String(msg));
+        openSystemConfirm("Create folder failed", String(msg), () => {});
         return;
       }
       setNewFolderName("");
       await loadFolders(s.userId);
     } catch (err) {
-      console.error("createFolder error", err);
-      Alert.alert("Error", "Could not create folder");
+      console.error("[Folders] createFolder error", err);
+      openSystemConfirm("Error", "Could not create folder", () => {});
     } finally {
       setFoldersLoading(false);
     }
@@ -146,13 +159,13 @@ export default function FilesScreen({ navigation }) {
       await uploadFile(normalized);
     } catch (err) {
       console.error("[Files] pickAndUpload error", err);
-      Alert.alert("Pick error", err.message || "Could not pick file");
+      openSystemConfirm("Pick error", err.message || "Could not pick file", () => {});
     }
   };
 
   const uploadFile = async (sel) => {
     if (!sel || !sel.uri) {
-      Alert.alert("No file", "Please pick a file first");
+      openSystemConfirm("No file", "Please pick a file first", () => {});
       return;
     }
     setUploading(true);
@@ -160,7 +173,7 @@ export default function FilesScreen({ navigation }) {
       const s = await getUserSession();
       const userId = s?.userId || session?.userId;
       if (!userId) {
-        Alert.alert("Error", "Missing user session");
+        openSystemConfirm("Error", "Missing user session", () => {});
         return;
       }
 
@@ -182,7 +195,7 @@ export default function FilesScreen({ navigation }) {
       const txt = await resp.text().catch(() => null);
       console.log("[Files] upload resp", resp.status, txt);
       if (!resp.ok) {
-        Alert.alert("Upload failed", txt || `HTTP ${resp.status}`);
+        openSystemConfirm("Upload failed", txt || `HTTP ${resp.status}`, () => {});
         return;
       }
 
@@ -190,7 +203,7 @@ export default function FilesScreen({ navigation }) {
       await loadFolders(userId);
     } catch (err) {
       console.error("[Files] uploadFile error", err);
-      Alert.alert("Upload error", err.message || "Network error");
+      openSystemConfirm("Upload error", err.message || "Network error", () => {});
     } finally {
       setUploading(false);
     }
@@ -203,7 +216,7 @@ export default function FilesScreen({ navigation }) {
       const s = await getUserSession();
       const userId = s?.userId || session?.userId;
       if (!userId) {
-        Alert.alert("Error", "Missing user session");
+        openSystemConfirm("Error", "Missing user session", () => {});
         return;
       }
 
@@ -219,34 +232,30 @@ export default function FilesScreen({ navigation }) {
       const dest = FileSystem.documentDirectory + filename;
       const dl = FileSystem.createDownloadResumable(url, dest);
       const { uri } = await dl.downloadAsync();
-      Alert.alert("Downloaded", `Saved to: ${uri}`);
+      openSystemConfirm("Downloaded", `Saved to: ${uri}`, () => {});
     } catch (err) {
       console.error("[Files] downloadFile error", err);
-      Alert.alert("Download failed", err.message || "Server error");
+      openSystemConfirm("Download failed", err.message || "Server error", () => {});
     }
   };
 
   /* ---------- Aggressive delete logic (hardcoded fallbacks) ---------- */
 
-  // Try multiple endpoints for deleting a file
   const aggressiveDeleteFile = async (filename) => {
     const s = await getUserSession();
     const userId = s?.userId || session?.userId;
-    if (!userId) return Alert.alert("Error", "Missing session");
+    if (!userId) {
+      console.log("[Files] aggressiveDeleteFile - missing session");
+      return { ok: false, message: "Missing session" };
+    }
 
-    // candidates
     const candidates = [];
-
-    // 1) with folder param (if inside folder)
     if (currentFolderName) {
       candidates.push(`${BASE}/files/${encodeURIComponent(userId)}/${encodeURIComponent(filename)}?folder=${encodeURIComponent(currentFolderName)}`);
     }
-    // 2) root path
     candidates.push(`${BASE}/files/${encodeURIComponent(userId)}/${encodeURIComponent(filename)}`);
-    // 3) try folder-delete endpoint as fallback (some setups remove files via folder endpoint)
     candidates.push(`${BASE}/folders/${encodeURIComponent(userId)}/${encodeURIComponent(filename)}`);
 
-    // try each
     for (const url of candidates) {
       try {
         console.log("[Files] DELETE try:", url);
@@ -254,39 +263,34 @@ export default function FilesScreen({ navigation }) {
         const txt = await res.text().catch(() => null);
         console.log("[Files] DELETE resp:", res.status, txt);
         if (res.ok) {
-          // success
           await fetchFiles();
           await loadFolders(userId);
           return { ok: true, url, status: res.status, text: txt };
         } else {
-          // if 404 continue to next, otherwise surface error
           if (res.status === 404) {
-            // continue trying
             continue;
           } else {
-            // other error - return with details
             return { ok: false, url, status: res.status, text: txt };
           }
         }
       } catch (err) {
         console.warn("[Files] DELETE attempt error for", url, err);
-        // continue to next
       }
     }
 
-    // if we got here, nothing succeeded
     return { ok: false, url: null, status: 404, text: "Not found on any attempted endpoints" };
   };
 
-  // Try multiple endpoints for deleting a folder
   const aggressiveDeleteFolder = async (folderName) => {
     const s = await getUserSession();
     const userId = s?.userId || session?.userId;
-    if (!userId) return { ok: false, message: "Missing session" };
+    if (!userId) {
+      console.log("[Folder] aggressiveDeleteFolder - missing session");
+      return { ok: false, message: "Missing session" };
+    }
 
     const candidates = [
       `${BASE}/folders/${encodeURIComponent(userId)}/${encodeURIComponent(folderName)}`,
-      // fallback to treating as file (rare) - try files endpoint
       `${BASE}/files/${encodeURIComponent(userId)}/${encodeURIComponent(folderName)}`,
     ];
 
@@ -312,67 +316,70 @@ export default function FilesScreen({ navigation }) {
     return { ok: false, url: null, status: 404, text: "Not found" };
   };
 
-  // confirm + delete wrappers (single confirm)
-  const confirmAndDeleteFile = (filename) => {
-    Alert.alert(
-      "Delete file",
-      `Delete "${filename}"?`,
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Delete",
-          style: "destructive",
-          onPress: async () => {
-            const r = await aggressiveDeleteFile(filename);
-            console.log("[Files] aggressiveDeleteFile result:", r);
-            if (r.ok) {
-              Alert.alert("Deleted");
-            } else {
-              const msg = r.text || `Status ${r.status}`;
-              Alert.alert("Delete failed", msg);
-            }
-          },
-        },
-      ],
-      { cancelable: true }
-    );
+  /* ---------- Confirmation: replace Alert.alert with in-app modal ---------- */
+
+  // generic helper to show quick informational modal (single OK)
+  const openSystemConfirm = (title, message, cb = () => {}) => {
+    setConfirmTitle(title || "Confirm");
+    setConfirmMessage(message || "");
+    setConfirmCallback(() => () => {
+      cb();
+      setConfirmVisible(false);
+    });
+    setConfirmVisible(true);
   };
 
-  const confirmAndDeleteFolder = (folderName) => {
-    Alert.alert(
-      "Delete folder",
-      `Delete folder "${folderName}" and its contents?`,
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Delete",
-          style: "destructive",
-          onPress: async () => {
-            const r = await aggressiveDeleteFolder(folderName);
-            console.log("[Folder] aggressiveDeleteFolder result:", r);
-            if (r.ok) {
-              Alert.alert("Folder deleted");
-            } else {
-              const msg = r.text || r.message || `Status ${r.status}`;
-              Alert.alert("Delete failed", msg);
-            }
-          },
-        },
-      ],
-      { cancelable: true }
-    );
+  // wrappers used from menu
+  const handleRequestDeleteFile = (name) => {
+    // ensure action menu closed
+    setActionItem(null);
+    setConfirmTitle("Delete file");
+    setConfirmMessage(`Delete "${name}"?`);
+    setConfirmCallback(() => async () => {
+      console.log("[UI] confirmed delete for file:", name);
+      const r = await aggressiveDeleteFile(name);
+      console.log("[Files] aggressiveDeleteFile result:", r);
+      if (r.ok) {
+        setConfirmVisible(false);
+        openSystemConfirm("Deleted", `"${name}" deleted`, () => {});
+      } else {
+        setConfirmVisible(false);
+        openSystemConfirm("Delete failed", r.text || `Status ${r.status}`, () => {});
+      }
+    });
+    setConfirmVisible(true);
+  };
+
+  const handleRequestDeleteFolder = (name) => {
+    // ensure action menu closed
+    setActionItem(null);
+    setConfirmTitle("Delete folder");
+    setConfirmMessage(`Delete folder "${name}" and its contents?`);
+    setConfirmCallback(() => async () => {
+      console.log("[UI] confirmed delete for folder:", name);
+      const r = await aggressiveDeleteFolder(name);
+      console.log("[Folder] aggressiveDeleteFolder result:", r);
+      if (r.ok) {
+        setConfirmVisible(false);
+        openSystemConfirm("Folder deleted", `"${name}" deleted`, () => {});
+      } else {
+        setConfirmVisible(false);
+        openSystemConfirm("Delete failed", r.text || `Status ${r.status}`, () => {});
+      }
+    });
+    setConfirmVisible(true);
   };
 
   /* ---------- Move ---------- */
+
   const doMoveFile = async (filename, destFolderName) => {
     try {
       const s = await getUserSession();
       const userId = s?.userId || session?.userId;
       if (!userId) {
-        Alert.alert("Error", "Missing user session");
+        openSystemConfirm("Error", "Missing user session", () => {});
         return;
       }
-
       const payload = { userId, filename, srcFolder: currentFolderName || null, destFolder: destFolderName || null };
       console.log("[Files] MOVE payload", payload);
       const res = await fetch(`${BASE}/files/move`, {
@@ -383,18 +390,17 @@ export default function FilesScreen({ navigation }) {
       const txt = await res.text().catch(() => null);
       console.log("[Files] move resp", res.status, txt);
       if (!res.ok) {
-        Alert.alert("Move failed", txt || `HTTP ${res.status}`);
+        openSystemConfirm("Move failed", txt || `HTTP ${res.status}`, () => {});
         return;
       }
-
       setMoveModalVisible(false);
       setMoveTargetFile(null);
       await fetchFiles();
       await loadFolders(userId);
-      Alert.alert("Moved");
+      openSystemConfirm("Moved", `"${filename}" moved`, () => {});
     } catch (err) {
       console.error("[Files] moveFile error", err);
-      Alert.alert("Move failed", err.message || "Network error");
+      openSystemConfirm("Move failed", err.message || "Network error", () => {});
     }
   };
 
@@ -402,26 +408,28 @@ export default function FilesScreen({ navigation }) {
 
   const onActionDownload = () => {
     if (!actionItem) return;
+    console.log("[UI] action: download", actionItem);
     downloadFile(actionItem.name);
     setActionItem(null);
   };
   const onActionMove = () => {
     if (!actionItem) return;
+    console.log("[UI] action: move", actionItem);
     setMoveTargetFile(actionItem.name);
     setMoveModalVisible(true);
     setActionItem(null);
   };
   const onActionDelete = () => {
     if (!actionItem) return;
+    console.log("[UI] action: delete", actionItem);
     const it = actionItem;
     setActionItem(null);
-    if (it.type === "file") confirmAndDeleteFile(it.name);
-    else confirmAndDeleteFolder(it.name);
+    if (it.type === "file") handleRequestDeleteFile(it.name);
+    else handleRequestDeleteFolder(it.name);
   };
 
-  /* ---------- Rendering ---------- */
+  /* ---------- Rendering / helpers ---------- */
 
-  // combined grid items with search
   const combinedItems = useMemo(() => {
     const folderItems = folders.map((f) => ({ type: "folder", key: `folder-${f.id}`, name: f.name, folderId: f.id }));
     const fileItems = files.map((f) => ({ type: "file", key: `file-${f.name}`, name: f.name, size: f.size }));
@@ -431,39 +439,6 @@ export default function FilesScreen({ navigation }) {
     return all.filter((it) => it.name.toLowerCase().includes(q));
   }, [folders, files, searchQuery]);
 
-  const renderGridItem = ({ item }) => {
-    if (item.type === "folder") {
-      return (
-        <TouchableOpacity
-          style={styles.box}
-          onPress={() => openFolder({ id: item.folderId, name: item.name })}
-          onLongPress={() => setActionItem(item)}
-        >
-          <Text style={styles.icon}>📁</Text>
-          <Text style={styles.boxText} numberOfLines={1}>{item.name}</Text>
-          <TouchableOpacity style={styles.dotBtn} onPress={() => setActionItem(item)}>
-            <Text style={styles.dot}>⋯</Text>
-          </TouchableOpacity>
-        </TouchableOpacity>
-      );
-    }
-
-    return (
-      <TouchableOpacity
-        style={styles.box}
-        onPress={() => downloadFile(item.name)}
-        onLongPress={() => setActionItem(item)}
-      >
-        <Text style={styles.icon}>📄</Text>
-        <Text style={styles.boxText} numberOfLines={1}>{item.name}</Text>
-        <TouchableOpacity style={styles.dotBtn} onPress={() => setActionItem(item)}>
-          <Text style={styles.dot}>⋯</Text>
-        </TouchableOpacity>
-      </TouchableOpacity>
-    );
-  };
-
-  // openFolder helper used in renderGridItem
   const openFolder = async (folder) => {
     if (!folder) {
       setCurrentFolderId(null);
@@ -476,6 +451,36 @@ export default function FilesScreen({ navigation }) {
     setCurrentFolderName(folder.name ?? null);
     const s = await getUserSession();
     await fetchFiles(s, folder.name);
+  };
+
+  const renderGridItem = ({ item }) => {
+    if (item.type === "folder") {
+      return (
+        <View style={styles.box}>
+          <TouchableOpacity style={{ alignItems: "center" }} onPress={() => openFolder({ id: item.folderId, name: item.name })}>
+            <Text style={styles.icon}>📁</Text>
+            <Text style={styles.boxText} numberOfLines={1}>{item.name}</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity style={styles.dotBtn} onPress={() => { console.log("[UI] folder dot pressed:", item); setActionItem(item); }}>
+            <Text style={styles.dot}>⋯</Text>
+          </TouchableOpacity>
+        </View>
+      );
+    }
+
+    return (
+      <View style={styles.box}>
+        <TouchableOpacity style={{ alignItems: "center" }} onPress={() => downloadFile(item.name)}>
+          <Text style={styles.icon}>📄</Text>
+          <Text style={styles.boxText} numberOfLines={1}>{item.name}</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity style={styles.dotBtn} onPress={() => { console.log("[UI] file dot pressed:", item); setActionItem(item); }}>
+          <Text style={styles.dot}>⋯</Text>
+        </TouchableOpacity>
+      </View>
+    );
   };
 
   const breadcrumb = useMemo(() => {
@@ -503,7 +508,11 @@ export default function FilesScreen({ navigation }) {
       </View>
 
       <View style={styles.topControls}>
-        <TouchableOpacity style={styles.controlBtn} onPress={() => { if (currentFolderName) openFolder(null); }} disabled={!currentFolderName}>
+        <TouchableOpacity
+          style={[styles.controlBtn, !currentFolderName && { opacity: 0.5 }]}
+          onPress={() => { if (currentFolderName) openFolder(null); }}
+          disabled={!currentFolderName}
+        >
           <Text style={styles.controlText}>⬅ Back</Text>
         </TouchableOpacity>
 
@@ -561,7 +570,7 @@ export default function FilesScreen({ navigation }) {
                 <TouchableOpacity style={styles.menuRow} onPress={() => { setActionItem(null); openFolder({ id: actionItem.folderId, name: actionItem.name }); }}>
                   <Text style={styles.menuText}>Open</Text>
                 </TouchableOpacity>
-                <TouchableOpacity style={styles.menuRow} onPress={() => { setActionItem(null); confirmAndDeleteFolder(actionItem.name); }}>
+                <TouchableOpacity style={styles.menuRow} onPress={() => { setActionItem(null); handleRequestDeleteFolder(actionItem.name); }}>
                   <Text style={[styles.menuText, { color: "red" }]}>Delete Folder</Text>
                 </TouchableOpacity>
               </>
@@ -588,6 +597,24 @@ export default function FilesScreen({ navigation }) {
             <TouchableOpacity style={[styles.moveRow, { marginTop: 8 }]} onPress={() => { setMoveModalVisible(false); setMoveTargetFile(null); }}>
               <Text style={[styles.menuText, { color: "red" }]}>Cancel</Text>
             </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* confirm modal (replaces Alert.confirm) */}
+      <Modal transparent visible={confirmVisible} animationType="fade" onRequestClose={() => setConfirmVisible(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.confirmBox}>
+            <Text style={styles.confirmTitle}>{confirmTitle}</Text>
+            <Text style={styles.confirmMessage}>{confirmMessage}</Text>
+            <View style={{ flexDirection: "row", justifyContent: "flex-end", marginTop: 12 }}>
+              <TouchableOpacity style={[styles.modalBtn, { marginRight: 8 }]} onPress={() => setConfirmVisible(false)}>
+                <Text style={styles.modalBtnText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.modalBtn, { backgroundColor: "#d9534f" }]} onPress={() => confirmCallback()}>
+                <Text style={[styles.modalBtnText, { color: "white" }]}>Delete</Text>
+              </TouchableOpacity>
+            </View>
           </View>
         </View>
       </Modal>
@@ -632,7 +659,7 @@ const styles = StyleSheet.create({
   icon: { fontSize: 36, color: "white" },
   boxText: { color: "white", marginTop: 8, fontWeight: "600", width: "100%", textAlign: "center" },
 
-  dotBtn: { position: "absolute", left: 8, bottom: 6, padding: 6 },
+  dotBtn: { position: "absolute", left: 8, bottom: 6, padding: 6, zIndex: 10 },
   dot: { color: "white", fontSize: 20 },
 
   // action modal
@@ -645,4 +672,11 @@ const styles = StyleSheet.create({
   moveBox: { width: "90%", maxHeight: "70%", backgroundColor: "white", borderRadius: 12, padding: 14 },
   moveTitle: { fontWeight: "700", marginBottom: 10, fontSize: 16 },
   moveRow: { paddingVertical: 10, borderBottomWidth: 1, borderColor: "#eee" },
+
+  // confirm box
+  confirmBox: { width: "85%", backgroundColor: "white", borderRadius: 10, padding: 16 },
+  confirmTitle: { fontWeight: "700", fontSize: 16, marginBottom: 8 },
+  confirmMessage: { color: "#333" },
+  modalBtn: { paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8, backgroundColor: "#eee" },
+  modalBtnText: { fontWeight: "600" },
 });
